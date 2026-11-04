@@ -117,6 +117,23 @@ and writes the returned envelope next to the tarball as
 `nanokvm_<version>.tar.gz.sig`. Publish tarball, `.sig` and `latest.json`
 together; the device refuses an update without a valid `.sig`.
 
+The update base (`/data/nfs/www/nanokvm/`, served as `<base>` above) is a flat
+directory that keeps every release, with `sdimg/` and the test channels
+(`rollback/`, `prev/`, …) under it. Write into it with unity's artefacts CLI
+(2.2 or newer), never `cp`, and from the version's artifacts directory:
+
+```text
+artefacts place -project nanokvm -replace latest.json \
+    nanokvm_<version>.tar.gz nanokvm_<version>.tar.gz.sig latest.json
+```
+
+`place` checks everything before it writes anything: it refuses a release
+already there with different bytes, and only `latest.json` may be replaced. It
+then writes the files in the order given, each atomically, so `latest.json`
+(last) never names a tarball or signature a device cannot fetch yet. It never
+deletes, so older releases and the subdirectories stay. `artefacts publish` is
+the wrong verb here: it swaps a whole directory.
+
 ## Where each file in the package comes from
 
 | Package path | Source |
