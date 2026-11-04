@@ -4,7 +4,7 @@ These steps flash the image that `sd-image.sh` builds: the stock Sipeed 1.4.3 im
 signed release in `/kvmapp`. The commands are for the current published build, 2.5.16.
 For another build, take the file names and hashes from `SHA256SUMS`.
 
-Published at https://hc.nikspace.net/nanokvm/sdimg/:
+Published at https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/:
 
 | file | size | sha256 |
 |---|---|---|
@@ -23,7 +23,7 @@ cover off to reach it.
 1. Install it: `brew install --cask raspberry-pi-imager`, or get it from https://www.raspberrypi.com/software/.
 2. Download the image and check its hash:
 
-       cd ~/Downloads && curl -fLO https://hc.nikspace.net/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img.xz && shasum -a 256 nanokvm-cube-2.5.16-sd.img.xz
+       cd ~/Downloads && curl -fLO https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img.xz && shasum -a 256 nanokvm-cube-2.5.16-sd.img.xz
 
    It must print `0d85839b3a92b51f4c28fbaab4c0b148da23eac896b1f641184ff5477c11ba0c`.
 3. Insert the card and open Imager.
@@ -39,7 +39,7 @@ This uses the raw `.img`, because macOS ships no `xz`.
 
 1. Download the image and check its hash:
 
-       cd ~/Downloads && curl -fLO https://hc.nikspace.net/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img && shasum -a 256 nanokvm-cube-2.5.16-sd.img
+       cd ~/Downloads && curl -fLO https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img && shasum -a 256 nanokvm-cube-2.5.16-sd.img
 
    It must print `e0035fa435a6916ac58da3c908b4c6e93543d4c41c359ebfb83e76390f4dfe0b`.
 2. Find the card: `diskutil list external physical`. It is the disk the size of your card,

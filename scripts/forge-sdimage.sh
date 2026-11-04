@@ -12,7 +12,7 @@
 #   - base image: an earlier sd-image.sh build (nanokvm 2.5.16 on the stock
 #     Sipeed 1.4.3 image). Its bytes before partition 2 (MBR, FSBL, OpenSBI,
 #     U-Boot, the FAT16 boot partition) are Sipeed's; Sipeed's own download has
-#     no pinned URL. Published under https://hc.nikspace.net/nanokvm/sdimg/.
+#     no pinned URL. Published under https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/.
 #   - userspace: the release tarball /artifacts/$USERSPACE/nanokvm_$USERSPACE.tar.gz
 #     that the release build of this repo published.
 #   - kernel: the Image + DTB of fleet containers/kernel-nanokvm-sg2002 (the -full
@@ -37,13 +37,13 @@ USERSPACE=2.6.44
 USERSPACE_SHA256=bec56565afa7c8aa7dbcec331c4f52c2fdc2478a82c00efe4369005d6b34a68f
 
 KERNEL_TAG=k1.6
-INPUTS=https://hc.nikspace.net/nanokvm/sdimg/inputs
+INPUTS=https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/inputs
 KERNEL_IMAGE_URL=$INPUTS/kernel-nanokvm-sg2002-full-1.6.Image
 KERNEL_IMAGE_SHA256=6146fb8b1e55ada93079b77b07e5fc265a763c27e24113dcea5f83037fa45f35
 KERNEL_DTB_URL=$INPUTS/kernel-nanokvm-sg2002-full-1.6.sg2002-nanokvm-cube.dtb
 KERNEL_DTB_SHA256=a4cb731543d3e30063e83a459dd834f0a3c6763865e404de03601e686fa24b76
 
-BASE_XZ_URL=https://hc.nikspace.net/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img.xz
+BASE_XZ_URL=https://hc.nikspace.net/perch/ui/artefacts/nanokvm/sdimg/nanokvm-cube-2.5.16-sd.img.xz
 BASE_XZ_SHA256=0d85839b3a92b51f4c28fbaab4c0b148da23eac896b1f641184ff5477c11ba0c
 BASE_RAW_SHA256=e0035fa435a6916ac58da3c908b4c6e93543d4c41c359ebfb83e76390f4dfe0b
 
