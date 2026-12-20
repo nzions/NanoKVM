@@ -12,7 +12,7 @@
 set -uo pipefail
 
 NEW_TARBALL="${1:-}"
-BASE_URL="${2:-https://hc.nikspace.net/perch/ui/artefacts/nanokvm}"
+BASE_URL="${2:-https://perch.app.djjd.cc/perch/ui/artefacts/nanokvm}"
 
 if [ -z "$NEW_TARBALL" ] || [ ! -f "$NEW_TARBALL" ]; then
     echo "Usage: $0 <new-tarball> [base-url]" >&2

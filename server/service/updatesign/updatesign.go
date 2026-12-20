@@ -26,7 +26,7 @@ import (
 const MaxEnvelopeSize = 16 * 1024
 
 // DefaultBaseURL is the update source used when none is configured.
-const DefaultBaseURL = "https://hc.nikspace.net/nanokvm"
+const DefaultBaseURL = "https://perch.app.djjd.cc/nanokvm"
 
 // SigSuffix is appended to an artifact URL to name its envelope.
 const SigSuffix = ".sig"

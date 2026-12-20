@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import * as api from '@/api/application.ts';
 
-const OFFICIAL_UPDATE_SERVER = 'https://hc.nikspace.net/nanokvm';
+const OFFICIAL_UPDATE_SERVER = 'https://perch.app.djjd.cc/nanokvm';
 
 interface CustomServerProps {
   checkForUpdates: () => void;

@@ -21,7 +21,7 @@ The format is not arbitrary — it is fixed by the on-device updater in
   only directories and regular files under `nanokvm_<version>/`; links,
   special files, duplicate paths, and path traversal are rejected.
 - **`name` is the file name.** `version.go` builds the download URL as
-  `<base>/<name>`, where `<base>` is `https://hc.nikspace.net/perch/ui/artefacts/nanokvm` (or
+  `<base>/<name>`, where `<base>` is `https://perch.app.djjd.cc/perch/ui/artefacts/nanokvm` (or
   `.../preview` when `/etc/kvm/preview_updates` exists). The base must be
   https.
 - **Every package needs a signature.** Publish `<name>.sig` next to the
