@@ -5,6 +5,10 @@
 # riscv64 musl toolchain that the image ships. MaixCDK is not used: kvm_system and the two
 # libraries are built by support/sg2002/maixlite (scripts/build-maixlite.sh).
 #
+# Usage: build-in-container.sh [kvm_system|libs|tools|server]...
+# No argument builds everything (`make release-build`, and forge's target/release). forge's
+# partial targets name only the steps they need; server needs libs in the same run.
+#
 # Produces:
 #   kvmapp/kvm_system/kvm_system    kvm_system daemon
 #   kvmapp/server/dl_lib/           video libraries, including a fresh libkvm.so
@@ -25,6 +29,20 @@ if [ "${HOME:-}" != "$BUILD_HOME" ]; then
 fi
 
 NANOKVM_PATH="$HOME/NanoKVM"
+
+STEPS=" ${*:-kvm_system libs tools server} "
+for s in $STEPS; do
+    case "$s" in
+        kvm_system|libs|tools|server) ;;
+        *) echo "[ERROR] unknown build step '$s'" >&2; exit 2 ;;
+    esac
+done
+step() { case "$STEPS" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+if step server && ! step libs; then
+    echo "[ERROR] the server step links the libraries: run it with libs" >&2
+    exit 2
+fi
+mmf_set="libsys.so libcvi_bin.so libvpu.so libvenc.so libvdec.so libini.so libisp.so libcvi_bin_isp.so libisp_algo.so libae.so libaf.so libawb.so"
 
 for dir in "$NANOKVM_PATH"; do
     if [ ! -d "$dir" ]; then
@@ -51,11 +69,15 @@ done
 MAIXLITE_TOOLCHAIN_BIN="${MAIXLITE_TOOLCHAIN_BIN:-$(cd -P "$(dirname "$(command -v riscv64-unknown-linux-musl-gcc)")" && pwd)}"
 export MAIXLITE_TOOLCHAIN_BIN
 
+if step kvm_system; then # (step blocks are not re-indented)
 echo "::group::support: build kvm_system (maixlite)"
 MAIXLITE_BUILD="${MAIXLITE_BUILD:-$HOME/maixlite-build}"
 bash "$NANOKVM_PATH/scripts/build-maixlite.sh" "$NANOKVM_PATH" "$MAIXLITE_BUILD" kvm_system
 echo "::endgroup::"
 
+fi # kvm_system
+
+if step libs; then
 # libkvm_mmf.so links the 12-library MMF set in NANOKVM_MMF_LIB (scripts/build-mmf.sh:
 # libraries built from the pinned sophgo-middleware plus that pin's closed ISP/3A blobs;
 # support/sg2002/maixlite/libs/kvm_mmf/CMakeLists.txt). Fail closed: without it there is
@@ -71,7 +93,6 @@ echo "::endgroup::"
 
 echo "::group::mmf: ship the libraries built from the pinned middleware"
 mmf_dl="$NANOKVM_PATH/kvmapp/server/dl_lib"
-mmf_set="libsys.so libcvi_bin.so libvpu.so libvenc.so libvdec.so libini.so libisp.so libcvi_bin_isp.so libisp_algo.so libae.so libaf.so libawb.so"
 mmf_files=()
 for lib in $mmf_set; do
     src="$NANOKVM_MMF_LIB/$lib"
@@ -139,6 +160,9 @@ fi
 echo "[INFO] no OpenCV: libkvm.so has no libopencv NEEDED entry, imports no cv:: symbol, and no libopencv file is staged"
 echo "::endgroup::"
 
+fi # libs
+
+if step tools; then
 # GPIO helpers shipped under system/tool/. kvmgpio owns the held GPIO outputs by
 # DT line name (S15kvmhwd starts it). nanokvm_update_edid is rebuilt because its
 # hdmi-rst reset goes through kvm_gpio.h now; the tracked prebuilt predates it.
@@ -152,6 +176,9 @@ riscv64-unknown-linux-musl-gcc -march=rv64gc -O2 \
     "$NANOKVM_PATH/support/sg2002/additional/kvm/src/lt6911.c"
 echo "::endgroup::"
 
+fi # tools
+
+if step server; then
 # NanoKVM-Server links libkvm.so by name from server/dl_lib (-L../dl_lib -lkvm).
 # The tracked copy there predates every export added since (kvmv_hdmi_wait), so
 # link against the one just built. That one leaves the mmf symbols to
@@ -167,16 +194,18 @@ done
 cd "$NANOKVM_PATH/server"
 ./build.sh
 echo "::endgroup::"
+fi # server
 
 # support/sg2002/build reports "Build Error!" without a non-zero exit status for
 # some failure paths, so assert on the artifacts rather than trusting $?.
 echo "[INFO] verifying artifacts"
 missing=0
-for artifact in \
-    "$NANOKVM_PATH/kvmapp/kvm_system/kvm_system" \
-    "$NANOKVM_PATH/kvmapp/server/dl_lib/libkvm.so" \
-    "$NANOKVM_PATH/server/NanoKVM-Server"
-do
+artifacts=()
+if step kvm_system; then artifacts+=("$NANOKVM_PATH/kvmapp/kvm_system/kvm_system"); fi
+if step libs; then artifacts+=("$NANOKVM_PATH/kvmapp/server/dl_lib/libkvm.so"); fi
+if step tools; then artifacts+=("$NANOKVM_PATH/tools/kvmgpio/kvmgpio"); fi
+if step server; then artifacts+=("$NANOKVM_PATH/server/NanoKVM-Server"); fi
+for artifact in "${artifacts[@]}"; do
     if [ -f "$artifact" ]; then
         echo "  ok      ${artifact#$NANOKVM_PATH/}"
     else
@@ -190,6 +219,7 @@ if [ "$missing" -ne 0 ]; then
     exit 1
 fi
 
+if step server; then
 # NanoKVM-Server is cgo-linked against server/dl_lib/libkvm.so (server/common/
 # kvm_vision.go: -L../dl_lib -lkvm), which was just replaced by the freshly built
 # one, and the package ships that same build. Confirm the shipped library still
@@ -230,5 +260,7 @@ else
         echo "  ok      $(printf '%s\n' "$needed" | wc -l | tr -d ' ') libkvm symbols resolve"
     fi
 fi
+
+fi # server: shipped libkvm.so check
 
 echo "[DONE] riscv64 artifacts built"

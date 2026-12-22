@@ -7,6 +7,19 @@
 # unprivileged user, with the source at /work/tree (read-only for our purposes),
 # HOME=/work/home and the artifacts share at /artifacts (rw).
 #
+# The caller says exactly what to build. FORGE_SCOPE (forge_build scope=[...]) is one or
+# more of the entries below, separated by spaces; there is no default and no "all":
+#   target/release     the whole release, published to /artifacts/<version>/
+#   target/server      NanoKVM-Server (riscv64); builds libs first, the link needs them
+#   target/kvm-system  the kvm_system daemon
+#   target/libs        libkvm.so, libkvm_mmf.so and the 12 MMF libraries they need
+#   target/web         web/dist
+#   target/emu         the qemu emulator files (the release's emu/ directory)
+#   scripts            the first-boot SD image (scripts/forge-sdimage.sh); only on its own
+# Every partial target is published to /artifacts/partial/<commit>/<target>/ with a
+# SHA256SUMS, never into a release directory. An empty scope, "all" or an unknown entry
+# is refused with exit 2 before anything is built.
+#
 # It performs the same steps `make release` runs in the docker builder image:
 #   1. scripts/build-in-container.sh   kvm_system, libkvm.so, NanoKVM-Server
 #   2. web: pnpm install --frozen-lockfile && pnpm build
@@ -42,11 +55,67 @@ set -o pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 ARTIFACTS="${ARTIFACTS_DIR:-/artifacts}"
 
+# --- what to build -------------------------------------------------------------
+# Decided, or refused, before anything else runs.
+TARGET_NAMES="release server kvm-system libs web emu"
+refuse() {
+    {
+        echo "[forge-build] REFUSED: $*"
+        echo "[forge-build] valid scope entries (combine target/ entries freely):"
+        for t in $TARGET_NAMES; do echo "[forge-build]   target/$t"; done
+        echo "[forge-build]   scripts (the SD image; only on its own)"
+    } >&2
+    exit 2
+}
+
+SCOPE="${FORGE_SCOPE:-}"
 # scope `scripts` (forge_build repo=nanokvm scope=["scripts"]) is not the release: it
 # builds the Cube's first-boot microSD image with our kernel (scripts/forge-sdimage.sh)
-if [ "${FORGE_SCOPE:-}" = scripts ]; then
+if [ "$SCOPE" = scripts ]; then
     exec bash "$SRC/scripts/forge-sdimage.sh"
 fi
+case "$SCOPE" in
+    *$'\n'*) refuse "FORGE_SCOPE holds a newline" ;;
+esac
+read -r -a entries <<< "$SCOPE" || true
+[ "${#entries[@]}" -gt 0 ] || refuse "FORGE_SCOPE is empty: say what to build"
+
+# TARGETS: the requested names, each once, space-separated with a space at both ends.
+TARGETS=" "
+for e in "${entries[@]}"; do
+    case "$e" in
+        all) refuse "scope \"all\" is not accepted: a whole release has its own name, target/release" ;;
+        scripts) refuse "\"scripts\" cannot be combined with other entries: request it alone" ;;
+        target/release|target/server|target/kvm-system|target/libs|target/web|target/emu) t="${e#target/}" ;;
+        *) refuse "unknown scope entry '$e'" ;;
+    esac
+    case "$TARGETS" in
+        *" $t "*) ;;
+        *) TARGETS="$TARGETS$t " ;;
+    esac
+done
+wants() { case "$TARGETS" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+RELEASE=
+if wants release; then RELEASE=1; fi
+PARTIALS=
+for t in $TARGETS; do
+    [ "$t" = release ] || PARTIALS="$PARTIALS $t"
+done
+if [ -n "$PARTIALS" ]; then
+    [[ "${FORGE_COMMIT:-}" =~ ^[0-9a-f]{7,64}$ ]] \
+        || refuse "a partial build is published under its commit, and FORGE_COMMIT is not a commit sha ('${FORGE_COMMIT:-}')"
+fi
+
+# What has to be built. A release needs everything.
+NEED_LIBS='' NEED_KVM_SYSTEM='' NEED_SERVER='' NEED_WEB='' NEED_EMU='' NEED_TOOLS=''
+if [ -n "$RELEASE" ] || wants libs; then NEED_LIBS=1; fi
+if [ -n "$RELEASE" ] || wants kvm-system; then NEED_KVM_SYSTEM=1; fi
+if [ -n "$RELEASE" ] || wants server; then NEED_SERVER=1 NEED_LIBS=1; fi
+if [ -n "$RELEASE" ] || wants web; then NEED_WEB=1; fi
+# kvmgpio (a tool) is packaged in the release and copied into emu/.
+if [ -n "$RELEASE" ] || wants emu; then NEED_EMU=1 NEED_TOOLS=1; fi
+NATIVE="$NEED_LIBS$NEED_KVM_SYSTEM$NEED_TOOLS"
 
 GO_ROOT=/opt/go-nanokvm
 HOST_TOOLS_BIN=/opt/sg2002/host-tools/gcc/riscv64-linux-musl-x86_64/bin
@@ -59,6 +128,13 @@ die() {
 
 log() {
     echo "[forge-build] $*"
+}
+
+# e_machine 243 = riscv64, as scripts/package.sh checks what it packages.
+require_riscv64() {
+    [ -f "$1" ] || die "$1 was not built"
+    [ "$(od -An -tx1 -N4 "$1" | tr -d ' \n')" = 7f454c46 ] \
+        && [ "$(od -An -tu1 -j18 -N1 "$1" | tr -d ' \n')" = 243 ] || die "$1 is not a riscv64 ELF"
 }
 
 # --- environment ---------------------------------------------------------------
@@ -100,6 +176,12 @@ fi
 printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
     || die "no MAJOR.MINOR.PATCH version found (got '$VERSION' from $VERSION_SOURCE)"
 log "version $VERSION (from $VERSION_SOURCE); commit ${FORGE_COMMIT:-unknown}"
+log "scope:$TARGETS"
+if wants server && [ -z "$RELEASE" ]; then
+    log "target/server: NanoKVM-Server links libkvm.so (server/common/kvm_vision.go), so the libraries"
+    log "target/server: are built first (middleware, MMF set, libkvm_mmf.so, libkvm.so). Only the server is"
+    log "target/server: published; ask for target/libs too to get them."
+fi
 
 # Reproducible archive timestamps. package.sh takes the last commit time from git;
 # a tree copied without .git would fall back to epoch 0, so use the release date
@@ -141,6 +223,9 @@ chmod -R u+rwX "$WORK_NANOKVM"
 TOOLCHAIN_BIN="$(cd "$HOST_TOOLS_BIN" && pwd -P)" || die "$HOST_TOOLS_BIN is missing from the image"
 [ -x "$TOOLCHAIN_BIN/riscv64-unknown-linux-musl-gcc" ] || die "$TOOLCHAIN_BIN/riscv64-unknown-linux-musl-gcc is not executable"
 
+# From here to the abicheck is what libkvm_mmf/libkvm (and so the server) compile
+# against; a scope that builds neither skips it. (Blocks are not re-indented.)
+if [ -n "$NEED_LIBS" ]; then
 # --- pinned middleware source ----------------------------------------------------
 # scpcom/sophgo-middleware @ 4e231ef5967f from the artifacts share, sha256-checked,
 # fail closed (scripts/fetch-middleware.sh). Fetched first so a missing or wrong
@@ -183,9 +268,22 @@ CC=riscv64-unknown-linux-musl-gcc sh "$WORK_NANOKVM/tools/abicheck/abicheck.sh" 
     || die "abicheck found an ABI mismatch between the pinned middleware and the 7.3 kernel headers (see above)"
 
 
+fi # NEED_LIBS
+
+if [ -n "$NATIVE" ]; then
+# The steps of build-in-container.sh this scope needs (a release passes none: all of
+# them) and the maixlite CMake projects they configure.
+STEPS=()
+PROJECTS=
+if [ -n "$NEED_KVM_SYSTEM" ]; then STEPS+=(kvm_system); PROJECTS="kvm_system"; fi
+if [ -n "$NEED_LIBS" ]; then STEPS+=(libs); PROJECTS="$PROJECTS kvm_vision_test"; fi
+if [ -n "$NEED_TOOLS" ]; then STEPS+=(tools); fi
+if [ -n "$NEED_SERVER" ]; then STEPS+=(server); fi
+if [ -n "$RELEASE" ]; then STEPS=(); fi
+
 # --- riscv64 artifacts (what `make release-build` runs in the builder image) ---
 # build-in-container.sh needs HOME == $BUILD_HOME.
-log "building riscv64 artifacts (kvm_system, libkvm.so, NanoKVM-Server)"
+log "building riscv64 artifacts (${STEPS[*]:-kvm_system, libkvm.so, NanoKVM-Server})"
 export BUILD_HOME="$HOME"
 # Ask CMake (3.17+, from the environment) for compile_commands.json in every project; it
 # changes no flag, only writes the file for the evidence bundle below.
@@ -209,7 +307,7 @@ cmake_compiler() {
     sed -n "s#^set(CMAKE_$2_COMPILER \"\\(.*\\)\")\$#\\1#p" "$1"/CMakeFiles/*/CMake"$2"Compiler.cmake | command grep .
 }
 BUILD_LOG="$HOME/build.log"
-bash "$WORK_NANOKVM/scripts/build-in-container.sh" 2>&1 | tee "$BUILD_LOG"
+bash "$WORK_NANOKVM/scripts/build-in-container.sh" ${STEPS[@]+"${STEPS[@]}"} 2>&1 | tee "$BUILD_LOG"
 unset CMAKE_EXPORT_COMPILE_COMMANDS
 
 # --- the build fetched nothing and touched no MaixCDK -------------------------------------
@@ -217,10 +315,10 @@ unset CMAKE_EXPORT_COMPILE_COMMANDS
 # MaixCDK path or command; and no MaixCDK checkout may have appeared under HOME.
 log "check: nothing downloaded, no MaixCDK"
 [ -s "$BUILD_LOG" ] || die "check: the build log is empty, so the download check could not see anything"
-if ! command grep -q '^\[maixlite\] kvm_system staged' "$BUILD_LOG"; then
+if [ -n "$NEED_KVM_SYSTEM" ] && ! command grep -q '^\[maixlite\] kvm_system staged' "$BUILD_LOG"; then
     die "check: the build log has no maixlite kvm_system staging line: the log is not the build's"
 fi
-if ! command grep -q '^\[maixlite\] libkvm_mmf.so and libkvm.so staged' "$BUILD_LOG"; then
+if [ -n "$NEED_LIBS" ] && ! command grep -q '^\[maixlite\] libkvm_mmf.so and libkvm.so staged' "$BUILD_LOG"; then
     die "check: the build log has no maixlite libraries staging line: the log is not the build's"
 fi
 if command grep -n 'Downloading' "$BUILD_LOG"; then
@@ -232,10 +330,10 @@ fi
 if [ -e "$HOME/MaixCDK" ]; then
     die "check: $HOME/MaixCDK appeared during the build"
 fi
-log "check: both maixlite builds staged, no download and no MaixCDK line in $BUILD_LOG ($(wc -l < "$BUILD_LOG") lines)"
+log "check: maixlite builds staged (${PROJECTS:-none in this scope}), no download and no MaixCDK line in $BUILD_LOG ($(wc -l < "$BUILD_LOG") lines)"
 
 log "check: the compilers the builds used resolve to /opt/sg2002/host-tools"
-for proj in kvm_system kvm_vision_test; do
+for proj in $PROJECTS; do
     for var in C CXX; do
         cc="$(cmake_compiler "$(proj_bdir "$proj")" "$var")" || die "check: $proj: no CMAKE_${var}_COMPILER in the build's CMake${var}Compiler.cmake"
         real="$(realpath "$cc")" || die "check: $cc does not resolve"
@@ -255,15 +353,30 @@ EVIDENCE="$HOME/evidence"
 rm -rf "$EVIDENCE"
 mkdir -p "$EVIDENCE/binaries" "$EVIDENCE/flags" "$EVIDENCE/toolchain"
 log "evidence: fingerprinting the built binaries"
-for bin in "$WORK_NANOKVM/kvmapp/kvm_system/kvm_system" \
-           "$WORK_NANOKVM/kvmapp/server/dl_lib/libkvm.so" \
-           "$WORK_NANOKVM/kvmapp/server/dl_lib/libkvm_mmf.so" \
-           "$WORK_NANOKVM/server/NanoKVM-Server"; do
+BINS=()
+GOLDEN_BINS=()
+if [ -n "$NEED_KVM_SYSTEM" ]; then
+    BINS+=("$WORK_NANOKVM/kvmapp/kvm_system/kvm_system")
+    GOLDEN_BINS+=(kvm_system)
+fi
+if [ -n "$NEED_LIBS" ]; then
+    BINS+=("$WORK_NANOKVM/kvmapp/server/dl_lib/libkvm.so" "$WORK_NANOKVM/kvmapp/server/dl_lib/libkvm_mmf.so")
+    GOLDEN_BINS+=(libkvm.so libkvm_mmf.so)
+fi
+if [ -n "$NEED_SERVER" ]; then BINS+=("$WORK_NANOKVM/server/NanoKVM-Server"); fi
+for bin in ${BINS[@]+"${BINS[@]}"}; do
     bash "$WORK_NANOKVM/scripts/binprint.sh" "$bin" "$EVIDENCE/binaries" || die "binprint failed on $bin"
 done
 # Hold the three binaries to the 2.6.38 golden ABI manifest (tools/binabi); all three are built
-# by maixlite.
-bash "$WORK_NANOKVM/tools/binabi/check.sh" "$EVIDENCE/binaries" || die "binabi: ABI differs from the golden manifest"
+# by maixlite. A release checks all of them; a partial build checks the ones it built.
+if [ -n "$RELEASE" ]; then GOLDEN_BINS=(); fi
+if [ -n "$RELEASE$NEED_KVM_SYSTEM$NEED_LIBS" ]; then
+    bash "$WORK_NANOKVM/tools/binabi/check.sh" "$EVIDENCE/binaries" ${GOLDEN_BINS[@]+"${GOLDEN_BINS[@]}"} \
+        || die "binabi: ABI differs from the golden manifest"
+fi
+
+# The rest of the bundle is published with a release only.
+if [ -n "$RELEASE" ]; then
 
 # Paths in the generated build files carry this build's HOME; replace them so two builds
 # diff cleanly.
@@ -333,15 +446,21 @@ for b in kvm_system libkvm.so libkvm_mmf.so NanoKVM-Server; do
     printf '  %s: build-id %s; date-like strings: %s\n' "$b" "${bid:-none}" "$nstamps"
 done
 
+fi # RELEASE: evidence bundle
+fi # NATIVE
+
 # --- web (what `make web` runs) ------------------------------------------------
+if [ -n "$NEED_WEB" ]; then
 log "building the frontend"
 (
     cd "$WORK_NANOKVM/web"
     pnpm install --frozen-lockfile
     pnpm build
 )
+fi
 
 
+if [ -n "$RELEASE" ]; then
 # --- package (what `make package` runs) ----------------------------------------
 log "packaging nanokvm_$VERSION"
 (
@@ -394,6 +513,9 @@ case " $pkg_needed " in *opencv*) die "the packaged libkvm.so NEEDs OpenCV" ;; e
 log "no OpenCV in the package: no libopencv file, no libopencv NEEDED entry, no cv:: import"
 rm -rf "$VERIFY_DIR"
 
+fi # RELEASE: package and package checks
+
+if [ -n "$NEED_EMU" ]; then
 # --- emulator build of the server (qemu, no cgo, no hardware) -------------------
 # Same pinned Go as above. The release server (server/build.sh) is a plain
 # `go build`; -trimpath is added so the binary carries no build-host paths.
@@ -424,7 +546,23 @@ log "building the emulator INT line harness (tools/hdmiint)"
     -o "$EMU_HDMIINT" "$WORK_NANOKVM/tools/hdmiint/hdmiint.c"
 [ -s "$EMU_HDMIINT" ] || die "the hdmiint build produced no $EMU_HDMIINT"
 [ -s "$WORK_NANOKVM/scripts/emu-image.sh" ] || die "scripts/emu-image.sh is missing from the tree"
+fi # NEED_EMU
 
+# stage_emu <dir>: the emulator files, the same set in a release's emu/ and in target/emu.
+stage_emu() {
+    local dir="$1"
+    install -m 0755 "$EMU_SERVER" "$dir/NanoKVM-Server"
+    (cd "$dir" && sha256sum NanoKVM-Server > NanoKVM-Server.sha256)
+    install -m 0755 "$EMU_GPIOEDGE" "$dir/gpioedge"
+    (cd "$dir" && sha256sum gpioedge > gpioedge.sha256)
+    install -m 0755 "$EMU_HDMIINT" "$dir/hdmiint"
+    (cd "$dir" && sha256sum hdmiint > hdmiint.sha256)
+    install -m 0755 "$WORK_NANOKVM/tools/kvmgpio/kvmgpio" "$dir/kvmgpio"
+    (cd "$dir" && sha256sum kvmgpio > kvmgpio.sha256)
+    install -m 0755 "$WORK_NANOKVM/scripts/emu-image.sh" "$dir/emu-image.sh"
+}
+
+if [ -n "$RELEASE" ]; then
 # --- publish to the artifacts share --------------------------------------------
 [ -d "$ARTIFACTS" ] && [ -w "$ARTIFACTS" ] || die "$ARTIFACTS is not a writable directory (run this under the build profile)"
 DEST="$ARTIFACTS/$VERSION"
@@ -445,15 +583,7 @@ else
     # emu/ is for the qemu emulator only: NOT in the OTA tarball, NOT signed,
     # and must never be copied to the update base.
     mkdir "$STAGE/emu"
-    install -m 0755 "$EMU_SERVER" "$STAGE/emu/NanoKVM-Server"
-    (cd "$STAGE/emu" && sha256sum NanoKVM-Server > NanoKVM-Server.sha256)
-    install -m 0755 "$EMU_GPIOEDGE" "$STAGE/emu/gpioedge"
-    (cd "$STAGE/emu" && sha256sum gpioedge > gpioedge.sha256)
-    install -m 0755 "$EMU_HDMIINT" "$STAGE/emu/hdmiint"
-    (cd "$STAGE/emu" && sha256sum hdmiint > hdmiint.sha256)
-    install -m 0755 "$WORK_NANOKVM/tools/kvmgpio/kvmgpio" "$STAGE/emu/kvmgpio"
-    (cd "$STAGE/emu" && sha256sum kvmgpio > kvmgpio.sha256)
-    install -m 0755 "$WORK_NANOKVM/scripts/emu-image.sh" "$STAGE/emu/emu-image.sh"
+    stage_emu "$STAGE/emu"
     # evidence/ is build evidence only: NOT in the OTA tarball, NOT signed.
     cp -a "$EVIDENCE" "$STAGE/evidence"
     mv "$STAGE" "$DEST"
@@ -476,3 +606,66 @@ echo "next:      keymaster_sign_digest kind=app name=nanokvm-$VERSION-riscv64 sh
 echo "           -> write the envelope to $DEST/nanokvm_$VERSION.tar.gz.sig"
 echo "then:      cd /data/nfs/artifacts/nanokvm/$VERSION && artefacts place -project nanokvm -replace latest.json nanokvm_$VERSION.tar.gz nanokvm_$VERSION.tar.gz.sig latest.json"
 echo "           (unity artefacts >=2.2; the update base keeps every release, so never publish/cp over it — scripts/README.md)"
+fi # RELEASE: publish
+
+# --- publish the partial targets -----------------------------------------------
+# Never into a release directory: /artifacts/partial/<commit>/<target>/, each with a
+# SHA256SUMS, staged beside it and renamed. Different bytes already there are a failure.
+publish_partial() {
+    local t="$1" dest stage b
+    dest="$ARTIFACTS/partial/$FORGE_COMMIT/$t"
+    stage="$ARTIFACTS/partial/$FORGE_COMMIT/.stage-$t.$$"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    case "$t" in
+        server)
+            require_riscv64 "$WORK_NANOKVM/server/NanoKVM-Server"
+            install -m 0755 "$WORK_NANOKVM/server/NanoKVM-Server" "$stage/NanoKVM-Server"
+            ;;
+        kvm-system)
+            require_riscv64 "$WORK_NANOKVM/kvmapp/kvm_system/kvm_system"
+            install -m 0755 "$WORK_NANOKVM/kvmapp/kvm_system/kvm_system" "$stage/kvm_system"
+            ;;
+        libs)
+            mkdir "$stage/dl_lib"
+            for b in libkvm.so libkvm_mmf.so libsys.so libcvi_bin.so libvpu.so libvenc.so libvdec.so libini.so \
+                     libisp.so libcvi_bin_isp.so libisp_algo.so libae.so libaf.so libawb.so; do
+                require_riscv64 "$WORK_NANOKVM/kvmapp/server/dl_lib/$b"
+                install -m 0755 "$WORK_NANOKVM/kvmapp/server/dl_lib/$b" "$stage/dl_lib/$b"
+            done
+            ;;
+        web)
+            [ -s "$WORK_NANOKVM/web/dist/index.html" ] || die "the frontend build produced no web/dist/index.html"
+            cp -a "$WORK_NANOKVM/web/dist" "$stage/dist"
+            ;;
+        emu)
+            stage_emu "$stage"
+            ;;
+        *) die "publish_partial: unknown target '$t'" ;;
+    esac
+    (cd "$stage" && find . -type f | LC_ALL=C sort | xargs -d '\n' sha256sum) > "$stage.sums" \
+        || die "could not checksum target/$t"
+    [ -s "$stage.sums" ] || die "target/$t produced nothing"
+    mv "$stage.sums" "$stage/SHA256SUMS"
+    if [ -e "$dest" ]; then
+        if diff -r "$stage" "$dest" >/dev/null; then
+            log "$dest already holds these exact bytes; leaving it"
+            rm -rf "$stage"
+        else
+            rm -rf "$stage"
+            die "$dest already exists with different content; it is not overwritten"
+        fi
+    else
+        mv -T "$stage" "$dest" || die "could not publish $dest"
+        log "published $dest"
+    fi
+    (cd "$dest" && sha256sum -c --quiet SHA256SUMS) || die "$dest differs from its SHA256SUMS"
+    sed 's/^/  /' "$dest/SHA256SUMS"
+}
+
+if [ -n "$PARTIALS" ]; then
+    [ -d "$ARTIFACTS" ] && [ -w "$ARTIFACTS" ] || die "$ARTIFACTS is not a writable directory (run this under the build profile)"
+    for t in $PARTIALS; do
+        publish_partial "$t"
+    done
+fi

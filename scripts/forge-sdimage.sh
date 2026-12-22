@@ -120,7 +120,7 @@ fetch "$KERNEL_IMAGE_URL" "$KERNEL_IMAGE_SHA256" in/kernel.Image
 fetch "$KERNEL_DTB_URL" "$KERNEL_DTB_SHA256" in/kernel.dtb
 fetch "$BASE_XZ_URL" "$BASE_XZ_SHA256" in/base.img.xz
 TARBALL=$ARTIFACTS/$USERSPACE/nanokvm_$USERSPACE.tar.gz
-[ -f "$TARBALL" ] || die "$TARBALL not found: build the release $USERSPACE first (forge_build repo=nanokvm)"
+[ -f "$TARBALL" ] || die "$TARBALL not found: build the release $USERSPACE first (forge_build repo=nanokvm scope=[\"target/release\"])"
 [ "$(sha256sum "$TARBALL" | awk '{ print $1 }')" = "$USERSPACE_SHA256" ] || die "$TARBALL is not the pinned release (sha256 $USERSPACE_SHA256)"
 cp -- "$TARBALL" in/nanokvm.tar.gz
 xz -dc in/base.img.xz >base.img

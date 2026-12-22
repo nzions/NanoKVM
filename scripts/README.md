@@ -6,7 +6,7 @@ over the air: `nanokvm_<version>.tar.gz` plus its `latest.json` manifest.
 | Script | Purpose |
 |---|---|
 | `build-in-container.sh` | Builds every riscv64 artifact (`kvm_system`, `libkvm.so`, `NanoKVM-Server`). Runs inside the `nanokvm-builder` image only. |
-| `forge-build.sh` | forge's build entry: the same steps as `make release`, without docker; publishes to `/artifacts/<version>/`. See "Building on forge". |
+| `forge-build.sh` | forge's build entry: builds the targets the request names, without docker; `target/release` does the same steps as `make release` and publishes to `/artifacts/<version>/`. See "Building on forge". |
 | `package.sh` | Stages the package tree, creates the tarball, and writes `latest.json`. |
 | `compare-release.sh` | Diffs a freshly built package against the currently published one. Informational. |
 | `verify-release-assets.sh` | Checks the three GitHub Release assets before publishing or promotion. |
@@ -87,10 +87,30 @@ pinned toolchains at `/opt` (Sophgo host-tools, Go 1.26.0,
 Node 22 with pnpm 11). The pins match `docker/Dockerfile`.
 
 ```text
-forge_build repo=nanokvm ref=<sha>
+forge_build repo=nanokvm ref=<sha> scope=["target/release"]
 ```
 
-The script runs `build-in-container.sh`, the `make web` steps and `package.sh`
+**Say exactly what to build.** The scope has no default and no "all": an empty
+scope, `all` or an unknown entry is refused with exit 2 before anything is built.
+
+| Scope entry | Builds | Publishes |
+|---|---|---|
+| `target/release` | the whole release | `/artifacts/<version>/` |
+| `target/server` | the riscv64 `NanoKVM-Server`. It links `libkvm.so`, so the libraries are built first (not published) | `NanoKVM-Server` |
+| `target/kvm-system` | the `kvm_system` daemon | `kvm_system` |
+| `target/libs` | `libkvm.so`, `libkvm_mmf.so` and the 12 MMF libraries from the pinned middleware, with the abicheck | `dl_lib/` (14 files) |
+| `target/web` | the frontend | `dist/` |
+| `target/emu` | the qemu emulator files (nokvm server, `gpioedge`, `hdmiint`, `kvmgpio`, `emu-image.sh`) | the files of the release's `emu/` |
+| `scripts` | the SD image (`forge-sdimage.sh`); only on its own | `/artifacts/sdimg/…` |
+
+`target/` entries combine (`scope=["target/server","target/web"]`). Every one
+except `target/release` publishes to `/artifacts/partial/<commit>/<target>/`
+with a `SHA256SUMS`, never into a release directory, and never over different
+bytes. A partial build runs the checks that apply to what it builds (MaixCDK,
+download and compiler checks, binabi, closure, OpenCV); the package checks and
+the evidence bundle belong to `target/release`.
+
+For `target/release` the script runs `build-in-container.sh`, the `make web` steps and `package.sh`
 in a private copy of the tree under `$HOME`, then publishes
 `nanokvm_<version>.tar.gz`, `latest.json` and `nanokvm_<version>.tar.gz.sha256`
 to `/artifacts/<version>/` (`/data/nfs/artifacts/nanokvm/<version>/` on beefy).

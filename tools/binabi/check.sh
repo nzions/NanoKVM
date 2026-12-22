@@ -5,6 +5,8 @@
 #
 # Usage:
 #   tools/binabi/check.sh <binprint-dir>            compare against tools/binabi/golden
+#   tools/binabi/check.sh <binprint-dir> <bin>...   only these golden binaries (a partial
+#                                                   build) and their allow entries
 #   tools/binabi/check.sh --extract <binprint-dir> <outdir>
 #                                                   write the golden fields of every binary
 # <binprint-dir> is scripts/binprint.sh's output (<bin>.dynamic, .exports, .imports,
@@ -74,8 +76,9 @@ if [ "${1:-}" = "--extract" ]; then
     exit 0
 fi
 
-[ $# -eq 1 ] || die "usage: $0 <binprint-dir> | --extract <binprint-dir> <outdir>"
+[ $# -ge 1 ] || die "usage: $0 <binprint-dir> [bin...] | --extract <binprint-dir> <outdir>"
 IN="$1"
+shift
 [ -d "$IN" ] || die "$IN is not a directory"
 [ -d "$GOLDEN" ] || die "$GOLDEN is missing"
 need "$ALLOW"
@@ -83,6 +86,14 @@ need "$ALLOW"
 BINS="$(cd "$GOLDEN" && ls ./*.needed 2>/dev/null)" || die "no golden files in $GOLDEN"
 BINS="$(printf '%s\n' "$BINS" | sed 's#^\./##; s#\.needed$##')"
 [ -n "$BINS" ] || die "no golden binaries in $GOLDEN"
+ONLY=
+if [ $# -gt 0 ]; then
+    for b in "$@"; do
+        [ -f "$GOLDEN/$b.needed" ] || die "no golden binary '$b' in $GOLDEN"
+    done
+    BINS="$*"
+    ONLY=" $* "
+fi
 
 T="$(mktemp -d)" || die "mktemp failed"
 trap 'rm -rf "$T"' EXIT
@@ -103,6 +114,10 @@ while IFS= read -r l || [ -n "$l" ]; do
     af="${rest%% *}"; at="${rest#* }"
     [ "$at" != "$rest" ] || die "$ALLOW:$n: need '<binary> <field> <line>'"
     case " $FIELDS " in *" $af "*) ;; *) die "$ALLOW:$n: unknown field '$af'" ;; esac
+    # an entry for a binary this run does not check can be neither used nor stale
+    if [ -n "$ONLY" ]; then
+        case "$ONLY" in *" $ab "*) ;; *) continue ;; esac
+    fi
     printf '%s\t%s\t%s\n' "$ab" "$af" "$at" >> "$T/allow.list"
 done < "$ALLOW"
 
